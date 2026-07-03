@@ -1,0 +1,23 @@
+diff --git a/node_modules/whatsapp-web.js/src/util/Puppeteer.js b/node_modules/whatsapp-web.js/src/util/Puppeteer.js
+index 54df700..7fc9023 100644
+--- a/node_modules/whatsapp-web.js/src/util/Puppeteer.js
++++ b/node_modules/whatsapp-web.js/src/util/Puppeteer.js
+@@ -17,7 +17,17 @@ async function exposeFunctionIfAbsent(page, name, fn) {
+     if (exist) {
+         return;
+     }
+-    await page.exposeFunction(name, fn);
++    try {
++        await page.exposeFunction(name, fn);
++    } catch (err) {
++        // On a real page navigation the JS heap (and window[name]) resets,
++        // but Puppeteer's CDP-level binding registry for this Page instance
++        // does not, so exposeFunction throws even though the binding still
++        // works. Safe to ignore.
++        if (!/already exists/.test(err.message)) {
++            throw err;
++        }
++    }
+ }
+ 
+ module.exports = { exposeFunctionIfAbsent };
