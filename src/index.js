@@ -6,7 +6,7 @@ const qrcode = require("qrcode-terminal");
 
 const { parseMessage } = require("./commandParser");
 const { parseLedgerMessage } = require("./ledgerParser");
-const { appendRow, readSummary } = require("./sheetsClient");
+const { appendRow, readSummary, getRows } = require("./sheetsClient");
 const config = require("./config");
 
 function formatMoney(n) {
@@ -22,11 +22,23 @@ function formatSummary([totalAmount, totalUsed, totalRemaining]) {
   );
 }
 
+// Ledger row shape: [Name, Amount, Date, Used Amount, Purpose / Remarks]
+function formatLedgerEntry([name, amount, date, used, purpose]) {
+  if (amount) return `➕ ${name || "Someone"} deposited ${formatMoney(amount)} (${date})`;
+  if (used) return `➖ Spent ${formatMoney(used)}${purpose ? ` - ${purpose}` : ""} (${date})`;
+  return null;
+}
+
 const client = new Client({
   authStrategy: new LocalAuth({ dataPath: "./session" }),
   puppeteer: {
     headless: true,
-    args: ["--no-sandbox", "--disable-setuid-sandbox"],
+    executablePath: "/home/ec2-user/.cache/puppeteer/chrome/linux-146.0.7680.31/chrome-linux64/chrome",
+    args: [
+      "--no-sandbox",
+      "--disable-setuid-sandbox",
+      "--disable-dev-shm-usage",
+    ],
   },
   // Always fetch the live WhatsApp Web build instead of reusing a locally
   // cached one — a stale cache falling out of sync with what WhatsApp
@@ -48,8 +60,30 @@ client.on("auth_failure", (msg) => {
   console.error("❌ Auth failure:", msg);
 });
 
+// whatsapp-web.js re-attaches its browser-side message listeners on every
+// page navigation without removing the previous ones (a bug in the library,
+// not fixable from here without patching its internals further). During a
+// single connect, WhatsApp Web can navigate a few times, so the same real
+// message can fire "message_create" 2-3x. Dedupe on the message's unique ID
+// so each message is only ever processed once.
+const seenMessageIds = new Set();
+const MAX_SEEN_MESSAGE_IDS = 500;
+
+function alreadyProcessed(msg) {
+  const id = msg.id._serialized;
+  if (seenMessageIds.has(id)) return true;
+
+  seenMessageIds.add(id);
+  if (seenMessageIds.size > MAX_SEEN_MESSAGE_IDS) {
+    seenMessageIds.delete(seenMessageIds.values().next().value);
+  }
+  return false;
+}
+
 client.on("message_create", async (msg) => {
   try {
+    if (alreadyProcessed(msg)) return;
+
     // message_create fires for BOTH incoming messages and messages you send
     // yourself (since this bot runs on your own linked WhatsApp number).
     // Guard against reacting to the bot's own confirmation replies.
@@ -148,6 +182,26 @@ client.on("message_create", async (msg) => {
     const trimmedBody = msg.body.trim();
 
     if (trimmedBody.toLowerCase().startsWith(ledgerPrefix)) {
+      const afterPrefix = trimmedBody.slice(ledgerPrefix.length).trim();
+
+      if (afterPrefix.toLowerCase() === "view") {
+        const { sheetName, columns, summaryRange } = config.ledger;
+        const lastColumn = columns.length; // Name..Purpose/Remarks = 5 columns
+        const [summary, rows] = await Promise.all([
+          readSummary(sheetName, summaryRange),
+          getRows(sheetName, `A2:${String.fromCharCode(64 + lastColumn)}`),
+        ]);
+
+        const entries = rows.map(formatLedgerEntry).filter(Boolean);
+        const entriesText = entries.length
+          ? entries.map((e, i) => `${i + 1}. ${e}`).join("\n")
+          : "No entries yet.";
+
+        await msg.reply(`${formatSummary(summary)}\n\n📜 *All Entries*\n${entriesText}`);
+        console.log(`Sent ledger view to ${senderName}`);
+        return;
+      }
+
       const { allowedSenders } = config.ledger;
       const isAuthorized =
         msg.fromMe ||
@@ -162,10 +216,7 @@ client.on("message_create", async (msg) => {
         return;
       }
 
-      const ledgerEntry = parseLedgerMessage(
-        trimmedBody.slice(ledgerPrefix.length).trim(),
-        senderName
-      );
+      const ledgerEntry = parseLedgerMessage(afterPrefix, senderName);
 
       if (ledgerEntry.type === "error") {
         await msg.reply(`⚠️ ${ledgerEntry.message}`);

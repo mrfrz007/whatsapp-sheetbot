@@ -104,4 +104,18 @@ async function readSummary(sheetName, range) {
   return (res.data.values || []).map((row) => Number(row[0]) || 0);
 }
 
-module.exports = { appendRow, readSummary };
+/**
+ * Reads back every populated row in a range (e.g. all logged Ledger entries),
+ * as raw cell values — one array per row.
+ */
+async function getRows(sheetName, range) {
+  const sheets = await getSheetsClient();
+  const res = await sheets.spreadsheets.values.get({
+    spreadsheetId: SPREADSHEET_ID,
+    range: `${sheetName}!${range}`,
+    valueRenderOption: "UNFORMATTED_VALUE",
+  });
+  return res.data.values || [];
+}
+
+module.exports = { appendRow, readSummary, getRows };
