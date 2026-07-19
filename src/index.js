@@ -96,7 +96,13 @@ client.on("message_create", async (msg) => {
       return;
     }
 
-    const chat = await msg.getChat();
+    let chat;
+    try {
+      chat = await msg.getChat();
+    } catch (err) {
+      console.log(`[message_create] getChat() failed, falling back to msg.from: ${msg.from}`);
+      chat = { name: msg.from, isGroup: msg.from.endsWith("@g.us") };
+    }
     const contact = await msg.getContact();
 
     // Everything we can pull about the chat and the person who sent the message.
